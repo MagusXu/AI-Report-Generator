@@ -354,12 +354,62 @@ function initSections(template = activeTemplate(), selectedDocIds = []) {
     state.sections[item.id] = {
       ...item,
       prompt,
+      outputOptions: createDefaultOutputOptions(),
       currentVersionId: seedVersion.id,
       selectedSourceIds: defaultSourceIds,
       versions: [seedVersion],
       isGenerating: false,
       dirty: false,
     };
+  });
+}
+
+function createDefaultOutputOptions() {
+  return {
+    tablesEnabled: false,
+    chartsEnabled: false,
+    tables: [],
+    charts: [],
+  };
+}
+
+function createBlankOutputTable() {
+  return {
+    title: "章节关键数据表",
+    fields: [
+      { name: "指标名称", description: "说明该字段对应的指标口径或业务含义。", primary: true },
+      { name: "指标值", description: "填写指标对应的数据、金额、比例或判断结果。", primary: false },
+    ],
+  };
+}
+
+function createBlankOutputChart(section = currentSection()) {
+  return {
+    sourceDocId: section?.selectedSourceIds?.[0] || "",
+    description: "建议明确图表的章节位置及名称，例如：参考《行业白皮书》第三章图 3-2“全球数据中心容量预测”。",
+  };
+}
+
+function ensureSectionOutputOptions(section = currentSection()) {
+  if (!section.outputOptions) section.outputOptions = createDefaultOutputOptions();
+  if (!Array.isArray(section.outputOptions.tables)) section.outputOptions.tables = [];
+  if (!Array.isArray(section.outputOptions.charts)) section.outputOptions.charts = [];
+  section.outputOptions.tables.forEach((table) => {
+    if (!Array.isArray(table.fields)) table.fields = [];
+    if (!table.fields.some((field) => field.primary) && table.fields[0]) {
+      table.fields[0].primary = true;
+    }
+  });
+  normalizeOutputReferences(section);
+  return section.outputOptions;
+}
+
+function normalizeOutputReferences(section = currentSection()) {
+  if (!section?.outputOptions) return;
+  section.outputOptions.charts.forEach((chart) => {
+    if (!section.selectedSourceIds.includes(chart.sourceDocId)) {
+      chart.sourceDocId = section.selectedSourceIds[0] || "";
+    }
   });
 }
 
@@ -386,7 +436,7 @@ function defaultPromptFor(item) {
   ].join("\n");
 }
 
-function buildContent(id, title, versionNumber) {
+function buildContent(id, title, versionNumber, section = null) {
   const paragraphs = sampleParagraphs[id] || ["该章节内容将根据参考资料和章节 prompt 生成。"];
   const sourceLine = versionNumber > 1
     ? "本版本在上一版基础上进一步收紧投研表达，并补充对资料口径的审慎说明。"
@@ -401,6 +451,67 @@ function buildContent(id, title, versionNumber) {
       <li>资料来源：行业白皮书、政策汇编、运营商样本池与资本开支跟踪表。 ${citation(id, 0)}</li>
     </ul>
     <p>${sourceLine} ${citation(id, 2)}</p>
+    ${section ? buildSectionOutputContent(section) : ""}
+  `;
+}
+
+function buildSectionOutputContent(section) {
+  const outputOptions = ensureSectionOutputOptions(section);
+  const tableHtml = outputOptions.tablesEnabled
+    ? outputOptions.tables
+      .filter((table) => table.fields.some((field) => field.name.trim()))
+      .map((table, index) => renderGeneratedTable(table, index))
+      .join("")
+    : "";
+  const chartHtml = outputOptions.chartsEnabled
+    ? outputOptions.charts
+      .filter((chart) => chart.sourceDocId || chart.description.trim())
+      .map((chart, index) => renderGeneratedChartReference(chart, index))
+      .join("")
+    : "";
+
+  if (!tableHtml && !chartHtml) return "";
+
+  return `
+    <section class="generated-output-block">
+      ${tableHtml ? `<h3>建议表格</h3>${tableHtml}` : ""}
+      ${chartHtml ? `<h3>引用图表</h3>${chartHtml}` : ""}
+    </section>
+  `;
+}
+
+function renderGeneratedTable(table, index) {
+  const fields = table.fields.filter((field) => field.name.trim());
+  const primaryField = fields.find((field) => field.primary)?.name || "未指定";
+  return `
+    <figure class="generated-table-wrap">
+      <figcaption>表 ${index + 1}：${escapeHtml(table.title || "未命名表格")}（主键：${escapeHtml(primaryField)}）</figcaption>
+      <table>
+        <thead>
+          <tr>${fields.map((field) => `<th>${escapeHtml(field.name)}</th>`).join("")}</tr>
+        </thead>
+        <tbody>
+          <tr>
+            ${fields.map((field) => `
+              <td>
+                ${escapeHtml(field.description || "请补充字段口径说明")}
+                ${field.primary ? `<strong>主键</strong>` : ""}
+              </td>
+            `).join("")}
+          </tr>
+        </tbody>
+      </table>
+    </figure>
+  `;
+}
+
+function renderGeneratedChartReference(chart, index) {
+  const source = sourceDocs.find((doc) => doc.id === chart.sourceDocId);
+  return `
+    <figure class="generated-chart-reference">
+      <figcaption>图 ${index + 1}：引用自 ${escapeHtml(source?.name || "待选择参考文档")}</figcaption>
+      <p>${escapeHtml(chart.description || "建议明确图表的章节位置及名称。")}</p>
+    </figure>
   `;
 }
 
@@ -422,6 +533,13 @@ function escapeAttr(value) {
   return String(value)
     .replace(/&/g, "&amp;")
     .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
@@ -1550,6 +1668,8 @@ function renderRightRail() {
           </div>
         </section>
 
+        ${renderSectionOutputOptions(section)}
+
         <section class="panel-card">
           <header>
             <h3>当前版本信息</h3>
@@ -1576,6 +1696,105 @@ function renderRightRail() {
         </section>
       </div>
     </aside>
+  `;
+}
+
+function renderSectionOutputOptions(section) {
+  const outputOptions = ensureSectionOutputOptions(section);
+  return `
+    <section class="panel-card output-options-card">
+      <header>
+        <h3>输出要求</h3>
+        <span class="small-note">正文后追加</span>
+      </header>
+      <div class="panel-body output-options">
+        <label class="toggle-row">
+          <span>
+            <strong>是否生成表格</strong>
+            <em>配置表头、字段描述和主键</em>
+          </span>
+          <input type="checkbox" data-output-toggle="tablesEnabled" ${outputOptions.tablesEnabled ? "checked" : ""} />
+        </label>
+        ${outputOptions.tablesEnabled ? renderOutputTables(section) : ""}
+
+        <label class="toggle-row">
+          <span>
+            <strong>是否引用图表</strong>
+            <em>从已勾选参考文档中选择图表来源</em>
+          </span>
+          <input type="checkbox" data-output-toggle="chartsEnabled" ${outputOptions.chartsEnabled ? "checked" : ""} />
+        </label>
+        ${outputOptions.chartsEnabled ? renderOutputCharts(section) : ""}
+      </div>
+    </section>
+  `;
+}
+
+function renderOutputTables(section) {
+  const outputOptions = ensureSectionOutputOptions(section);
+  return `
+    <div class="output-config-list">
+      ${outputOptions.tables.map((table, tableIndex) => `
+        <article class="output-config-card">
+          <div class="output-card-head">
+            <strong>表格 ${tableIndex + 1}</strong>
+            <button class="quiet-btn mini-btn" data-delete-output-table="${tableIndex}">删除</button>
+          </div>
+          <div class="field compact-field">
+            <label>表格名称</label>
+            <input data-table-title="${tableIndex}" value="${escapeAttr(table.title || "")}" placeholder="例如：区域市场关键指标表" />
+          </div>
+          <div class="table-field-list">
+            ${table.fields.map((field, fieldIndex) => `
+              <div class="table-field-row">
+                <input data-table-field="name" data-table-index="${tableIndex}" data-field-index="${fieldIndex}" value="${escapeAttr(field.name || "")}" placeholder="表头" />
+                <textarea data-table-field="description" data-table-index="${tableIndex}" data-field-index="${fieldIndex}" placeholder="字段描述">${escapeHtml(field.description || "")}</textarea>
+                <label class="primary-key-option">
+                  <input type="radio" name="primary-${state.selectedId}-${tableIndex}" data-table-field="primary" data-table-index="${tableIndex}" data-field-index="${fieldIndex}" ${field.primary ? "checked" : ""} />
+                  主键
+                </label>
+                <button class="quiet-btn mini-btn" data-delete-table-field="${tableIndex}:${fieldIndex}">移除</button>
+              </div>
+            `).join("")}
+          </div>
+          <button class="quiet-btn mini-btn" data-add-table-field="${tableIndex}">添加字段</button>
+        </article>
+      `).join("")}
+      <button class="ghost-btn add-output-btn" data-add-output-table>添加表格</button>
+    </div>
+  `;
+}
+
+function renderOutputCharts(section) {
+  const outputOptions = ensureSectionOutputOptions(section);
+  const selectedDocs = section.selectedSourceIds
+    .map((id) => sourceDocs.find((doc) => doc.id === id))
+    .filter(Boolean);
+  return `
+    <div class="output-config-list">
+      ${selectedDocs.length ? "" : `<div class="empty-note">请先在左侧勾选参考文档，再配置图表引用。</div>`}
+      ${outputOptions.charts.map((chart, chartIndex) => `
+        <article class="output-config-card">
+          <div class="output-card-head">
+            <strong>引用图表 ${chartIndex + 1}</strong>
+            <button class="quiet-btn mini-btn" data-delete-output-chart="${chartIndex}">删除</button>
+          </div>
+          <div class="field compact-field">
+            <label>参考文档</label>
+            <select data-chart-field="sourceDocId" data-chart-index="${chartIndex}" ${selectedDocs.length ? "" : "disabled"}>
+              ${selectedDocs.length
+                ? selectedDocs.map((doc) => `<option value="${doc.id}" ${chart.sourceDocId === doc.id ? "selected" : ""}>${escapeHtml(doc.name)}</option>`).join("")
+                : `<option value="">未选择参考文档</option>`}
+            </select>
+          </div>
+          <div class="field compact-field">
+            <label>图表说明</label>
+            <textarea data-chart-field="description" data-chart-index="${chartIndex}" placeholder="建议明确图表的章节位置及名称">${escapeHtml(chart.description || "")}</textarea>
+          </div>
+        </article>
+      `).join("")}
+      <button class="ghost-btn add-output-btn" data-add-output-chart ${selectedDocs.length ? "" : "disabled"}>添加引用图表</button>
+    </div>
   `;
 }
 
@@ -1845,6 +2064,7 @@ function bindEvents() {
       if (!input.checked) {
         section.selectedSourceIds = section.selectedSourceIds.filter((id) => id !== sourceId);
       }
+      normalizeOutputReferences(section);
       render();
     });
   });
@@ -1891,6 +2111,8 @@ function bindEvents() {
     });
   }
 
+  bindOutputOptionEvents();
+
   const contentEditor = document.querySelector('[data-editor="content"]');
   if (contentEditor) {
     contentEditor.addEventListener("input", () => {
@@ -1928,6 +2150,110 @@ function bindEvents() {
   if (modalPanel) {
     modalPanel.addEventListener("click", (event) => event.stopPropagation());
   }
+}
+
+function bindOutputOptionEvents() {
+  document.querySelectorAll("[data-output-toggle]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const section = currentSection();
+      const outputOptions = ensureSectionOutputOptions(section);
+      outputOptions[input.dataset.outputToggle] = input.checked;
+      if (input.dataset.outputToggle === "tablesEnabled" && input.checked && !outputOptions.tables.length) {
+        outputOptions.tables.push(createBlankOutputTable());
+      }
+      if (input.dataset.outputToggle === "chartsEnabled" && input.checked && !outputOptions.charts.length) {
+        outputOptions.charts.push(createBlankOutputChart(section));
+      }
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-add-output-table]").forEach((button) => {
+    button.addEventListener("click", () => {
+      ensureSectionOutputOptions().tables.push(createBlankOutputTable());
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-delete-output-table]").forEach((button) => {
+    button.addEventListener("click", () => {
+      ensureSectionOutputOptions().tables.splice(Number(button.dataset.deleteOutputTable), 1);
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-table-title]").forEach((input) => {
+    input.addEventListener("input", () => {
+      const table = ensureSectionOutputOptions().tables[Number(input.dataset.tableTitle)];
+      if (table) table.title = input.value;
+    });
+  });
+
+  document.querySelectorAll("[data-add-table-field]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const table = ensureSectionOutputOptions().tables[Number(button.dataset.addTableField)];
+      if (!table) return;
+      table.fields.push({ name: "", description: "", primary: !table.fields.length });
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-delete-table-field]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const [tableIndex, fieldIndex] = button.dataset.deleteTableField.split(":").map(Number);
+      const table = ensureSectionOutputOptions().tables[tableIndex];
+      if (!table) return;
+      table.fields.splice(fieldIndex, 1);
+      if (!table.fields.some((field) => field.primary) && table.fields[0]) table.fields[0].primary = true;
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-table-field]").forEach((input) => {
+    const updateTableField = (shouldRender = false) => {
+      const table = ensureSectionOutputOptions().tables[Number(input.dataset.tableIndex)];
+      const field = table?.fields[Number(input.dataset.fieldIndex)];
+      if (!field) return;
+      if (input.dataset.tableField === "primary") {
+        table.fields.forEach((item) => {
+          item.primary = false;
+        });
+        field.primary = input.checked;
+      } else {
+        field[input.dataset.tableField] = input.value;
+      }
+      if (shouldRender) render();
+    };
+    input.addEventListener("input", () => updateTableField(false));
+    input.addEventListener("change", () => updateTableField(input.dataset.tableField === "primary"));
+  });
+
+  document.querySelectorAll("[data-add-output-chart]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const section = currentSection();
+      if (!section.selectedSourceIds.length) return;
+      ensureSectionOutputOptions(section).charts.push(createBlankOutputChart(section));
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-delete-output-chart]").forEach((button) => {
+    button.addEventListener("click", () => {
+      ensureSectionOutputOptions().charts.splice(Number(button.dataset.deleteOutputChart), 1);
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-chart-field]").forEach((input) => {
+    input.addEventListener("input", () => updateChartField(input));
+    input.addEventListener("change", () => updateChartField(input));
+  });
+}
+
+function updateChartField(input) {
+  const chart = ensureSectionOutputOptions().charts[Number(input.dataset.chartIndex)];
+  if (!chart) return;
+  chart[input.dataset.chartField] = input.value;
 }
 
 function bindTemplateEditorEvents() {
@@ -2471,6 +2797,7 @@ function deleteUploadedDoc(docId) {
   state.createDraft.uploadedDocIds = state.createDraft.uploadedDocIds.filter((id) => id !== docId);
   Object.values(state.sections).forEach((section) => {
     section.selectedSourceIds = section.selectedSourceIds.filter((id) => id !== docId);
+    normalizeOutputReferences(section);
     section.versions.forEach((version) => {
       version.sources = version.sources.filter((name) => name !== doc.name);
     });
@@ -2553,7 +2880,7 @@ function generateSection() {
       summary: `根据当前 prompt 生成的第 ${nextNumber} 个章节版本。`,
       sources: selectedSources.length ? selectedSources : ["未选择参考文档"],
       status: "confirmed",
-      content: buildContent(section.id, section.title, nextNumber),
+      content: buildContent(section.id, section.title, nextNumber, section),
       prompt: section.prompt,
     };
     section.versions.push(version);
